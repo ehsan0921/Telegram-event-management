@@ -18,7 +18,7 @@ function harness(){
     if(path.endsWith('/history'))return {messages};
     if(path.endsWith('/send'))messages=[{token:'test-draft',createdAt:Date.now(),preview:input.text,attachments:[],count:2,delivered:1,pending:1,failed:0,canDelete:true}];
     if(path.endsWith('/delete'))messages=messages.map(m=>({...m,undone:true,canDelete:false,deletePending:1}));
-    return path.endsWith('/start')?{token:'test-draft',counts:{yes:2,no:1,maybe:0,later:1,unanswered:3}}:{token:'test-draft',count:2,undoUntil:Date.now()+300000};
+    return path.endsWith('/start')?{token:'test-draft',options:{custom:true,reminder:false,link:true,view:true,add:true},counts:{yes:2,no:1,maybe:0,later:1,unanswered:3}}:{token:'test-draft',count:2,undoUntil:Date.now()+300000};
   }});
   return {$,calls,open,setFailure(value){fail=value;},all(node){return [node,...node.children.flatMap(n=>this.all(n))];}};
 }
@@ -47,4 +47,16 @@ test('Mini App displays send failures and keeps composer usable for retry',async
   assert.equal(f.$('guest-message-send').disabled,false);
   assert.match(f.$('guest-message-status').textContent,/retry error/);
   assert.equal(f.$('guest-message-compose').hidden,false);
+});
+
+test('Mini App shows the permitted templates and submits an upload action without using custom draft contents',async()=>{
+  const f=harness();await f.open({id:'example',title:'Fictional event'});await f.$('guest-message-new').onclick();
+  const select=f.$('guest-message-type');
+  assert.deepEqual(select.children.map(option=>option.value),['custom','link','view','add']);
+  f.$('guest-message-text').value='Keep this custom draft';
+  select.value='add';select.onchange();
+  assert.equal(f.$('guest-message-custom').hidden,true);
+  assert.equal(f.$('guest-message-link-group').hidden,true);
+  await f.$('guest-message-form').onsubmit({preventDefault(){}});
+  assert.deepEqual(f.calls.find(c=>c.path.endsWith('/send')).input,{token:'test-draft',groups:['yes'],type:'add'});
 });

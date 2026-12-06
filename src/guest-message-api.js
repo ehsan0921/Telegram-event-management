@@ -1,5 +1,5 @@
 import { mutateState } from './worker-store.js';
-import { startBroadcast,broadcastRecipients,sendBroadcast,undoBroadcast,broadcastHistory } from './guest-messages.js';
+import { startBroadcast,broadcastRecipients,broadcastOptions,prepareBroadcast,sendBroadcast,undoBroadcast,broadcastHistory } from './guest-messages.js';
 import { InputError } from './time.js';
 import { mayUseTestApp } from './test-access.js';
 import { snapshotDeliveryAllowed } from './snapshot-mode.js';
@@ -61,17 +61,17 @@ export async function guestMessageApi(request,env,user,eventId,action,respond) {
       }
       const {e,s}=check(data,action==='send'?input.token:undefined);
       if(action==='start'){
-        startBroadcast(bot,user.id,e,true);
-        return {token:data.sessions[user.id].token,counts:Object.fromEntries(['yes','no','maybe','later','unanswered'].map(key=>[key,broadcastRecipients(e,[key]).length]))};
+        await startBroadcast(bot,user.id,e,true);
+        return {token:data.sessions[user.id].token,options:broadcastOptions(e),counts:Object.fromEntries(['yes','no','maybe','later','unanswered'].map(key=>[key,broadcastRecipients(e,[key]).length]))};
       }
       if(action!=='send')throw new InputError('Unknown messaging action.');
       if(!Array.isArray(input.groups) || !input.groups.length || input.groups.some(g=>!['yes','no','maybe','later','unanswered'].includes(g)))throw new InputError('Select at least one guest group.');
-      if(typeof input.text!=='string' || input.text.length>4000)throw new InputError('Use up to 4000 characters.');
-      s.groups=[...new Set(input.groups)];s.text=input.text.trim();
-      if(!s.items.length && !s.text)throw new InputError('Add a message or attachment first.');
-      const count=broadcastRecipients(e,s.groups).length;if(!count)throw new InputError('No reachable guests selected.');
-      const token=s.token;await sendBroadcast(bot,user.id,e);
-      return {token,count,undoUntil:data.preferences[user.id].broadcasts[token].undoUntil};
+      if(input.text!==undefined && (typeof input.text!=='string' || input.text.length>4000))throw new InputError('Use up to 4000 characters.');
+      const draft={...s,groups:[...new Set(input.groups)],text:(input.text||'').trim(),type:input.type,link:input.link};
+      const prepared=prepareBroadcast(bot,user.id,e,draft);
+      Object.assign(s,draft);
+      const token=s.token;await sendBroadcast(bot,user.id,e,prepared);
+      return {token,count:prepared.recipients.length,undoUntil:data.preferences[user.id].broadcasts[token].undoUntil};
     }));
   } catch(error) {
     if(!(error instanceof InputError))console.error(JSON.stringify({event:'guest_message_failed',phase,name:error.name}));

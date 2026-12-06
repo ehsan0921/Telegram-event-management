@@ -9,7 +9,7 @@ import {changeAlbumAccess} from './album-access.js';
 import {leaveAlbum,removeInvitation} from './stuff.js';
 import {uploadedMedia,mediaMethods,mediaPayload} from './media-preview.js';
 import {mediaDeliveryState,queueMedia,queueMediaFiles,refreshMedia,cancelMedia,notifyMediaFollowers,resumeMediaForExplicitRequest} from './media-delivery.js';
-import {startBroadcast,toggleBroadcast,collectBroadcast,sendBroadcast,undoBroadcast} from './guest-messages.js';
+import {startBroadcast,toggleBroadcast,chooseBroadcastType,collectBroadcast,sendBroadcast,undoBroadcast} from './guest-messages.js';
 import {invitationMode,claimInvitation,invitationSettings,invitationParticipantMode,oneTimeInvites,invitationAvailable,consumeInvitation,reconcileInvitationClaims} from './invitations.js';
 import {isManager,cohostEntries,cohostIds,cohostGuard,cohostLink,createCohostInvite,revokeCohost,claimCohost} from './cohosts.js';
 import {invitationLinksCard,invitationCopyCard} from './invitation-links.js';
@@ -720,12 +720,13 @@ export class Bot {
       if(!e || !isManager(e,id) || !link || e.qrEnabled===false)return this.send(id,'Upload QR code is unavailable.');
       return this.api('sendPhoto',{chat_id:id,__photoUpload:qrPhoto(link),caption:`${e.title}\nScan to add event photos and files.`,reply_markup:keyboard([{text:'📋 Copy upload link',copy_text:{text:link}}])});
     }
-    if(['bm','bm-group','bm-send','bm-cancel'].includes(action)) {
+    if(['bm','bm-group','bm-type','bm-send','bm-cancel'].includes(action)) {
       if(!e || e.owner!==id || e.cancelled)return this.send(id,'Only the creator of an active event can message guests.');
       if(action==='bm')return startBroadcast(this,id,e);
       const s=this.db.sessions[id];
-      if(s?.step!=='broadcast' || s.event!==eid || (action==='bm-group' ? version!==s.token : arg!==s.token))return this.send(id,'These message controls have expired. Open Message guests again.');
+      if(s?.step!=='broadcast' || s.event!==eid || (['bm-group','bm-type'].includes(action) ? version!==s.token : arg!==s.token))return this.send(id,'These message controls have expired. Open Message guests again.');
       if(action==='bm-group')return toggleBroadcast(this,id,e,arg,q.message);
+      if(action==='bm-type')return chooseBroadcastType(this,id,e,arg,q.message);
       if(action==='bm-cancel'){this.session(id);await this.home(id,'Message cancelled.');return this.card(id,e);}
       return sendBroadcast(this,id,e);
     }
