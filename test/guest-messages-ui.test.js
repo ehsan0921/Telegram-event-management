@@ -8,7 +8,7 @@ function harness(){
     append(...nodes){this.children.push(...nodes);}
     replaceChildren(){this.children=[];}
     querySelectorAll(selector){return this.children.flatMap(n=>[n,...n.children]).filter(n=>n.tag==='input' && (selector!=='input:checked' || n.checked));}
-    setAttribute(){}remove(){this.removed=true;}
+    setAttribute(name,value){(this.attributes ||= {})[name]=value;}remove(){this.removed=true;}
     showModal(){this.open=true;}close(){this.open=false;}
   }
   const nodes=new Map(),$=id=>{if(!nodes.has(id))nodes.set(id,new Node('div'));return nodes.get(id);},calls=[];
@@ -49,14 +49,18 @@ test('Mini App displays send failures and keeps composer usable for retry',async
   assert.equal(f.$('guest-message-compose').hidden,false);
 });
 
-test('Mini App shows the permitted templates and submits an upload action without using custom draft contents',async()=>{
+test('Mini App toggles independent inline buttons without hiding or replacing the draft',async()=>{
   const f=harness();await f.open({id:'example',title:'Fictional event'});await f.$('guest-message-new').onclick();
-  const select=f.$('guest-message-type');
-  assert.deepEqual(select.children.map(option=>option.value),['custom','link','view','add']);
+  const [link,view,add]=f.$('guest-message-toggles').children;
+  assert.deepEqual([link,view,add].map(b=>b.textContent),['Open link','View Media','Add Media']);
+  assert.ok([link,view,add].every(b=>b.attributes['aria-pressed']==='false'));
   f.$('guest-message-text').value='Keep this custom draft';
-  select.value='add';select.onchange();
-  assert.equal(f.$('guest-message-custom').hidden,true);
-  assert.equal(f.$('guest-message-link-group').hidden,true);
+  link.onclick();view.onclick();add.onclick();add.onclick();
+  f.$('guest-message-link').value='https://example.test';
+  assert.equal(view.attributes['aria-pressed'],'true');
+  assert.equal(add.attributes['aria-pressed'],'false');
+  assert.equal(f.$('guest-message-link-group').hidden,false);
+  assert.equal(f.$('guest-message-text').value,'Keep this custom draft');
   await f.$('guest-message-form').onsubmit({preventDefault(){}});
-  assert.deepEqual(f.calls.find(c=>c.path.endsWith('/send')).input,{token:'test-draft',groups:['yes'],type:'add'});
+  assert.deepEqual(f.calls.find(c=>c.path.endsWith('/send')).input,{token:'test-draft',groups:['yes'],type:'custom',text:'Keep this custom draft',buttons:['link','view'],link:'https://example.test'});
 });

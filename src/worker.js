@@ -2,7 +2,7 @@ import {drainMediaRound,nextMediaTime,mediaBackoff} from './media-scheduler.js';
 import {drainProgress} from './media-progress.js';
 import { mutateState, BusyError } from './worker-store.js';
 import {telegramPayload} from './telegram-upload.js';
-import {broadcastDeliveryAllowed,broadcastReceipt,broadcastDeliveryResult} from './guest-messages.js';
+import {broadcastDeliveryAllowed,broadcastReceipt,broadcastDeliveryResult,broadcastRecipientMarkup} from './guest-messages.js';
 import { miniApi } from './mini-api.js';
 import { isSuperAdmin, rememberUser } from './admin.js';
 import { sendDueReminders } from './reminders.js';
@@ -129,7 +129,15 @@ export async function drainOutbox(env, immediate=false, attempt=0, timing) {
       Object.assign(deliveryParams,current);
     }
     if(tracking && !delivered){
-      const allowed=await mutateState(env,data=>broadcastDeliveryAllowed(data,tracking.owner,tracking.token,deliveryParams.chat_id));
+      const allowed=await mutateState(env,data=>{
+        if(!broadcastDeliveryAllowed(data,tracking.owner,tracking.token,deliveryParams.chat_id))return false;
+        if(deliveryParams.reply_markup){
+          const filtered=broadcastRecipientMarkup(data,tracking.owner,tracking.token,deliveryParams.chat_id,deliveryParams.reply_markup);
+          if(filtered)deliveryParams.reply_markup=filtered;
+          else delete deliveryParams.reply_markup;
+        }
+        return true;
+      });
       if(!allowed){await env.DB.prepare('DELETE FROM outbox WHERE id=?').bind(id).run();continue;}
     }
     if(uncertainNotice && uncertainNoticeAttempted){await env.DB.prepare('DELETE FROM outbox WHERE id=?').bind(id).run();continue;}

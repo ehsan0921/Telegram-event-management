@@ -159,3 +159,38 @@ test('photo buttons never grant access and viewing and adding remain separate',a
   }
   assert.equal(prepareBroadcast(f.bot,1,f.e,{...draft,type:'link',link:'https://example.test/event'}).extra[0][0].url,'https://example.test/event');
 });
+
+test('chat toggles independent controls and attaches only enabled buttons directly to the copied custom text',async()=>{
+  const f=fixture();f.e.permissions={viewMedia:true,uploadMedia:true};
+  await f.cb(1,'bm:'+f.e.id);const {token}=f.data.sessions[1];
+  const toggle=key=>f.bot.handle({callback_query:{from:{id:1},message:{message_id:123,chat:{id:1}},data:['bm-type',f.e.id,key,token].join(':')}});
+  await f.msg(1,'My exact custom text');
+  await toggle('view');
+  assert.ok(f.calls.at(-1).reply_markup.inline_keyboard.flat().some(b=>b.text==='✅ View Media'));
+  await toggle('add');await toggle('add');
+  assert.ok(f.calls.at(-1).reply_markup.inline_keyboard.flat().some(b=>b.text==='⬜ Add Media'));
+  await toggle('link');await f.msg(1,'https://example.test/route',{message_id:100});
+  // The actual text is still the message copied; the URL is not posted as a separate message.
+  await f.msg(1,undefined,{message_id:101,video:{file_id:'fictional-video'}});
+  await f.cb(1,'bm-send:'+f.e.id+':'+token);
+  const copies=f.calls.filter(c=>c.method==='copyMessage');
+  assert.deepEqual(copies.map(c=>[c.chat_id,c.message_id]),[[2,99],[2,101],[1,99],[1,101]]);
+  for(const copy of copies.filter(c=>c.message_id===99)){
+    assert.deepEqual(copy.reply_markup.inline_keyboard.map(([b])=>b.text),['Open link','View Media']);
+    assert.equal(copy.reply_markup.inline_keyboard[0][0].url,'https://example.test/route');
+  }
+  assert.ok(copies.filter(c=>c.message_id===101).every(c=>!c.reply_markup));
+  assert.equal(broadcastHistory(f.data,1,f.e.id)[0].sample,'delivered');
+});
+
+test('media revocation removes only the optional buttons, not the custom text or organiser sample',async()=>{
+  const f=fixture();f.e.permissions={viewMedia:true,uploadMedia:true};
+  f.e.mediaRevokedUsers={2:true};
+  await f.cb(1,'bm:'+f.e.id);const {token}=f.data.sessions[1];
+  await f.cb(1,'bm-type:'+f.e.id+':view:'+token);
+  await f.msg(1,'My update');await f.cb(1,'bm-send:'+f.e.id+':'+token);
+  const [guest,organiser]=f.calls.filter(c=>c.method==='copyMessage');
+  assert.equal(guest.chat_id,2);assert.equal(guest.reply_markup,undefined);
+  assert.equal(organiser.chat_id,1);assert.equal(organiser.reply_markup.inline_keyboard[0][0].text,'View Media');
+  assert.equal(broadcastHistory(f.data,1,f.e.id)[0].delivered,1);
+});
