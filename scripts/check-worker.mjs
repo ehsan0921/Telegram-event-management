@@ -314,11 +314,13 @@ try {
     const launched=[],buttons=[],nodes=new Map();
     const node=id=>{if(!nodes.has(id))nodes.set(id,{replaceChildren(){},getAttribute:()=>developmentBotLink});return nodes.get(id);};
     const recoveryHelper=source.match(/^function loginRecoveryLink.*$/m)?.[0];assert.ok(recoveryHelper);
-    const runFallback=new Function('$','notice','element','action','tg','window','options','deviceZone','query',recoveryHelper+'\n'+fallback);
-    const launch=(album='')=>runFallback(node,()=>{},()=>({append:button=>buttons.push(button)}),(label,onclick)=>({label,onclick}),{openTelegramLink:url=>launched.push(url)},{},()=>{},'UTC',new URLSearchParams(album?'gallery='+album:''));
+    const destination=source.match(/^const launchGallery = ([\s\S]*?);$/m)?.[0];assert.ok(destination);
+    const runFallback=new Function('$','notice','element','action','tg','window','options','deviceZone','query','initData','location',destination+'\n'+recoveryHelper+'\n'+fallback);
+    const launch=(album='',start='')=>runFallback(node,()=>{},()=>({append:button=>buttons.push(button)}),(label,onclick)=>({label,onclick}),{openTelegramLink:url=>launched.push(url)},{},()=>{},'UTC',new URLSearchParams(album?'gallery='+album:''),'',{hash:start?'#tgWebAppStartParam='+start:''});
     launch();assert.equal(buttons.length,1);assert.equal(buttons[0].label,'App');buttons[0].onclick();
     assert.deepEqual(launched,['https://t.me/fictionalDevelopmentBot?start=app']);
-    buttons.length=0;launch('0123456789abcdef');assert.equal(buttons[0].label,'Open album app');buttons[0].onclick();assert.equal(launched.at(-1),'https://t.me/fictionalDevelopmentBot?start=albumapp_0123456789abcdef');
+    buttons.length=0;launch('0123456789abcdef');assert.equal(buttons[0].label,'Open event media');buttons[0].onclick();assert.equal(launched.at(-1),'https://t.me/fictionalDevelopmentBot?start=albumapp_0123456789abcdef');
+    buttons.length=0;launch('','gallery_abcdef0123456789');assert.equal(buttons[0].label,'Open event media');buttons[0].onclick();assert.equal(launched.at(-1),'https://t.me/fictionalDevelopmentBot?start=albumapp_abcdef0123456789');
     developmentBotLink='https://t.me/';buttons.length=0;
     launch();assert.equal(buttons.length,0,'The unconfigured static page must not send guests to another bot.');
   } finally { await development.dispose(); }

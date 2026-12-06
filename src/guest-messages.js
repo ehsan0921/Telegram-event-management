@@ -31,6 +31,13 @@ const toggleLabel={link:'Open link',view:'View Media',add:'Add Media',reminder:'
 
 function actionRow(bot,event,kind,link) {
   if(kind==='link')return [{text:toggleLabel.link,url:cleanBroadcastLink(link)}];
+  if(kind==='view' && bot.appUrl){
+    const gallery=new URL(bot.appUrl);
+    if(gallery.protocol==='https:' && !gallery.username && !gallery.password){
+      gallery.searchParams.set('gallery',event.id);
+      return [{text:toggleLabel.view,web_app:{url:gallery.href}}];
+    }
+  }
   if(!/^[A-Za-z0-9_]{5,32}$/.test(bot.username||''))throw new InputError('The media link is not available right now.');
   return [{text:toggleLabel[kind],url:'https://t.me/'+bot.username+(kind==='view'?'?startapp=gallery_':'?start=a_')+event.id}];
 }
@@ -75,10 +82,8 @@ export function prepareBroadcast(bot,id,event,draft,now=Date.now()) {
   const text=type==='custom'?(draft.text||''):type==='reminder'?'Reminder: '+event.title:type==='link'?'The organiser shared a link.':type==='view'?'Event media is ready to view.':'You can add media to this event.';
   const items=type==='custom'?[...draft.items]:[];
   if(type==='custom' && !items.length && !text)throw new InputError('Write your message or attach files first. Then press Send message.');
-  if((type==='view'||type==='add') && !/^[A-Za-z0-9_]{5,32}$/.test(bot.username||''))throw new InputError('The media link is not available right now.');
   const extra=type==='link'?[[{text:'Open link',url:cleanBroadcastLink(draft.link)}]]:
-    type==='view'?[[{text:'View Media',url:'https://t.me/'+bot.username+'?startapp=gallery_'+event.id}]]:
-    type==='add'?[[{text:'Add Media',url:'https://t.me/'+bot.username+'?start=a_'+event.id}]]:
+    type==='view'||type==='add'?[actionRow(bot,event,type)]:
     type==='reminder'?[[button('Open event','v:'+event.id)]]:null;
   return {type,recipients,text,items,extra};
 }

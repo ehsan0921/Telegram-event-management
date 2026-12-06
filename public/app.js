@@ -81,6 +81,12 @@ let profilePhotoUrl,profilePhotoGeneration=0;
 let botIconUrl,botIconGeneration=0;
 const bannerUrls = new Map();
 const initData = tg?.initData || '';
+// Launch values identify a destination only; the gallery API still checks Telegram identity and event access.
+const launchGallery = [query.get('gallery'), ...[
+  new URLSearchParams(initData).get('start_param'), tg?.initDataUnsafe?.start_param,
+  query.get('tgWebAppStartParam'), new URLSearchParams((location.hash || '').slice(1)).get('tgWebAppStartParam'),
+].map(value => /^gallery_[a-f0-9]{16}$/.test(value || '') ? value.slice(8) : null)]
+  .find(id => /^[a-f0-9]{16}$/.test(id || ''));
 document.querySelector('[data-tab="pending"]').hidden = true;
 let zones = [...new Set(['UTC', deviceZone, ...(Intl.supportedValuesOf?.('timeZone') || ['Australia/Sydney', 'Europe/London', 'America/New_York', 'Asia/Tehran'])])].sort();
 function telegramStartup(method,...args){
@@ -1209,8 +1215,8 @@ if (!initData) {
   notice('This launch did not include your Telegram login. Use the secure button below or App in the bot menu.');
   const empty=element('div','Your events are private. Use the authenticated App button to load them.','empty');
   const botLink=$('telegram-bot-link')?.getAttribute('href') || '';
-  const recovery=loginRecoveryLink(botLink,query.get('gallery'));
-  if(recovery)empty.append(action(query.get('gallery')?'Open album app':'App',()=>{if(tg?.openTelegramLink)tg.openTelegramLink(recovery);else window.open(recovery,'_blank','noopener');}));
+  const recovery=loginRecoveryLink(botLink,launchGallery);
+  if(recovery)empty.append(action(launchGallery?'Open event media':'App',()=>{if(tg?.openTelegramLink)tg.openTelegramLink(recovery);else window.open(recovery,'_blank','noopener');}));
   $('event-list').replaceChildren(empty);
   $('home-view').hidden=true;$('events-view').hidden=false;
   $('save-event').disabled = true; $('save-zone').disabled = true; $('refresh').disabled = true;
@@ -1221,8 +1227,7 @@ if (!initData) {
     if (!state.preference.timezone) { const saved = await api('preferences', { timezone: deviceZone }); state.preference = saved.preference; await refresh(); }
     if (compactPicker) { setupForm(state.events.find(e => e.id === data.session?.event) || null); document.querySelector('.bottom-nav').hidden = true; if (data.session?.token !== query.get('session')) { notice('This picker has expired. Open a new picker from the current chat step.'); $('save-event').disabled = true; } }
     else if(query.get('invitations'))await openNamedLinks({id:query.get('invitations')},query.get('guest'));
-    else if (query.get('gallery')) await openGallery(query.get('gallery'));
-    else if (/^gallery_[a-f0-9]{16}$/.test(tg?.initDataUnsafe?.start_param || '')) await openGallery(tg.initDataUnsafe.start_param.slice(8));
+    else if (launchGallery) await openGallery(launchGallery);
     else if (query.get('qr')) await showQr(query.get('qr'));
     else if(query.get('ticket'))await openTicket(query.get('ticket'));
     else if(query.get('checkin'))await openCheckin(query.get('checkin'));

@@ -128,20 +128,29 @@ export async function checkGuestMessages(){
     const afterStart=await api('start');
     assert.equal(afterStart.data.options.reminder,false);
     assert.equal((await api('send',{token:afterStart.data.token,groups:['yes'],type:'reminder'})).status,400);
-    for(const [type,label,param] of [['view','View Media','?startapp=gallery_'],['add','Add Media','?start=a_'],['link','Open link','https://example.test/photos']]){
+    for(const [type,label,param] of [['view','View Media','?gallery='+eventId],['add','Add Media','?start=a_'],['link','Open link','https://example.test/photos']]){
       const before=calls.length,draft=await api('start');
       const sent=await api('send',{token:draft.data.token,groups:['yes'],type,...(type==='link'?{link:param}:{})});
       assert.equal(sent.status,200);await settle();
-      const buttons=calls.slice(before).flatMap(c=>(c.params.reply_markup?.inline_keyboard||[]).flat().filter(b=>b.text===label).map(b=>[c.params.chat_id,b.url]));
+      const buttons=calls.slice(before).flatMap(c=>(c.params.reply_markup?.inline_keyboard||[]).flat().filter(b=>b.text===label).map(b=>[c.params.chat_id,type==='view'?b.web_app?.url:b.url]));
       assert.deepEqual(buttons.map(([chat])=>chat),[710002,710001]);
-      assert.ok(buttons.every(([,url])=>url.includes(param)));
+      assert.ok(buttons.every(([,url])=>url?.includes(param)));
     }
     const compoundStart=calls.length,compound=await api('start');
     assert.equal((await api('send',{token:compound.data.token,groups:['yes'],type:'custom',text:'Exact custom body',buttons:['view','add','link'],link:'https://example.test/route'})).status,200);
     await settle();
     const compoundCalls=calls.slice(compoundStart).filter(c=>c.params.text==='Exact custom body');
     assert.deepEqual(compoundCalls.map(c=>c.params.chat_id),[710002,710001]);
-    for(const call of compoundCalls)assert.deepEqual(call.params.reply_markup.inline_keyboard.flat().map(b=>b.text),['Open link','View Media','Add Media']);
+    for(const call of compoundCalls){
+      const buttons=call.params.reply_markup.inline_keyboard.flat();
+      assert.deepEqual(buttons.map(b=>b.text),['Open link','View Media','Add Media']);
+      assert.deepEqual(buttons[1],{text:'View Media',web_app:{url:'https://messages.test/app?gallery='+eventId}});
+    }
+    const destination=new URL(compoundCalls[0].params.reply_markup.inline_keyboard.flat()[1].web_app.url);
+    const gallery=async id=>worker.dispatchFetch(new URL('/api/events/'+destination.searchParams.get('gallery')+'/gallery',destination),{headers:id?{Authorization:auth(id)}:{}});
+    const allowed=await gallery(710002);assert.equal(allowed.status,200);assert.equal((await allowed.json()).title,'Fictional dinner');
+    assert.equal((await gallery()).status,401);
+    assert.ok([403,404].includes((await gallery(719999)).status));
 
     holdNext=true;release=undefined;
     const revokeStart=calls.length,revoked=await api('start');
