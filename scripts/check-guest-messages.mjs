@@ -128,7 +128,7 @@ export async function checkGuestMessages(){
     const afterStart=await api('start');
     assert.equal(afterStart.data.options.reminder,false);
     assert.equal((await api('send',{token:afterStart.data.token,groups:['yes'],type:'reminder'})).status,400);
-    for(const [type,label,param] of [['view','View photos','?startapp=gallery_'],['add','Add photos','?start=a_'],['link','Open link','https://example.test/photos']]){
+    for(const [type,label,param] of [['view','View Media','?startapp=gallery_'],['add','Add Media','?start=a_'],['link','Open link','https://example.test/photos']]){
       const before=calls.length,draft=await api('start');
       const sent=await api('send',{token:draft.data.token,groups:['yes'],type,...(type==='link'?{link:param}:{})});
       assert.equal(sent.status,200);await settle();
@@ -136,6 +136,22 @@ export async function checkGuestMessages(){
       assert.deepEqual(buttons.map(([chat])=>chat),[710002,710001]);
       assert.ok(buttons.every(([,url])=>url.includes(param)));
     }
+    const compoundStart=calls.length,compound=await api('start');
+    assert.equal((await api('send',{token:compound.data.token,groups:['yes'],type:'custom',text:'Exact custom body',buttons:['view','add','link'],link:'https://example.test/route'})).status,200);
+    await settle();
+    const compoundCalls=calls.slice(compoundStart).filter(c=>c.params.text==='Exact custom body');
+    assert.deepEqual(compoundCalls.map(c=>c.params.chat_id),[710002,710001]);
+    for(const call of compoundCalls)assert.deepEqual(call.params.reply_markup.inline_keyboard.flat().map(b=>b.text),['Open link','View Media','Add Media']);
+
+    holdNext=true;release=undefined;
+    const revokeStart=calls.length,revoked=await api('start');
+    assert.equal((await api('send',{token:revoked.data.token,groups:['yes'],type:'custom',text:'Original body after access removal',buttons:['view','link'],link:'https://example.test/info'})).status,200);
+    for(let i=0;!release && i<100;i++)await new Promise(resolve=>setTimeout(resolve,20));
+    assert.equal(typeof release,'function');
+    event.mediaRevokedUsers={710002:true};await saveEvent();
+    release();await settle();
+    const changed=calls.slice(revokeStart).filter(c=>c.params.text==='Original body after access removal');
+    assert.deepEqual(changed.map(c=>[c.params.chat_id,c.params.reply_markup.inline_keyboard.flat().map(b=>b.text)]),[[710002,['Open link']],[710001,['Open link','View Media']]]);
     console.log('Guest messaging Worker integration passed: creator authorization, filters, attachments, durable receipts, idempotent send and undo. Telegram mocked.');
   }finally{await worker.dispose();}
 }

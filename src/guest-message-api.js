@@ -67,7 +67,7 @@ export async function guestMessageApi(request,env,user,eventId,action,respond) {
       if(action!=='send')throw new InputError('Unknown messaging action.');
       if(!Array.isArray(input.groups) || !input.groups.length || input.groups.some(g=>!['yes','no','maybe','later','unanswered'].includes(g)))throw new InputError('Select at least one guest group.');
       if(input.text!==undefined && (typeof input.text!=='string' || input.text.length>4000))throw new InputError('Use up to 4000 characters.');
-      const draft={...s,groups:[...new Set(input.groups)],text:(input.text||'').trim(),type:input.type,link:input.link};
+      const draft={...s,groups:[...new Set(input.groups)],text:(input.text||'').trim(),type:input.type,link:input.link,buttons:input.buttons};
       const prepared=prepareBroadcast(bot,user.id,e,draft);
       Object.assign(s,draft);
       const token=s.token;await sendBroadcast(bot,user.id,e,prepared);

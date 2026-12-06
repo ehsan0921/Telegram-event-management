@@ -1,20 +1,18 @@
 export function setupGuestMessages({$,document,api,notice,initData,zone=()=>Intl.DateTimeFormat().resolvedOptions().timeZone,schedule=setTimeout,cancel=clearTimeout}) {
   const dialog=$('guest-message-dialog');
   let eventId,token,sent=false,uploading=false,sending=false,generation=0,timer,polls=0;
-  const types={custom:'Custom message',reminder:'Pre-event reminder',link:'Send a link',view:'View photos',add:'Add photos'};
-  const typeNotes={custom:'',reminder:'Send a reminder now, before the event starts.',link:'Guests get an Open link button.',view:'Guests with photo access get a View photos button.',add:'Guests with upload access get an Add photos button.'};
+  const types={link:'Open link',view:'View Media',add:'Add Media',reminder:'Pre-event reminder'};
+  const enabled=new Set();
   const groups={yes:'Accepted',no:'Rejected',maybe:'Maybe',later:'Respond later',unanswered:'Unanswered'};
   const node=(tag,text,className)=>{const el=document.createElement(tag);el.textContent=text || '';if(className)el.className=className;return el;};
   const button=(text,fn)=>{const el=node('button',text,'secondary');el.type='button';el.onclick=async()=>{if(el.disabled)return;el.disabled=true;try{await fn();}catch(error){$('guest-message-history-status').textContent=error.message;}finally{el.disabled=false;}};return el;};
-  const updateType=()=>{
-    const type=$('guest-message-type').value;
-    $('guest-message-custom').hidden=type!=='custom';
-    $('guest-message-link-group').hidden=type!=='link';
-    $('guest-message-link').required=type==='link';
-    $('guest-message-link').disabled=type!=='link';
-    $('guest-message-type-note').textContent=typeNotes[type]||'';
+  const updateOptions=()=>{
+    const link=enabled.has('link');
+    $('guest-message-link-group').hidden=!link;
+    $('guest-message-link').required=link;
+    $('guest-message-link').disabled=!link;
+    $('guest-message-reminder-note').hidden=!enabled.has('reminder');
   };
-  $('guest-message-type').onchange=updateType;
   const stop=()=>{generation++;if(timer)cancel(timer);timer=null;};
   $('guest-message-close').onclick=()=>{stop();dialog.close();};dialog.onclose=stop;
   async function loadHistory(){
@@ -62,12 +60,21 @@ export function setupGuestMessages({$,document,api,notice,initData,zone=()=>Intl
       $('guest-message-history-status').textContent='';
       $('guest-message-history-view').hidden=true;$('guest-message-form').hidden=false;
       $('guest-message-text').value='';$('guest-message-files').value='';$('guest-message-uploads').replaceChildren();$('guest-message-status').textContent='Only guests who have opened the bot can receive messages. Attachments are also saved in your own bot chat.';
-      const typeControl=$('guest-message-type');typeControl.replaceChildren();
+      const toggles=$('guest-message-toggles');toggles.replaceChildren();enabled.clear();
       for(const [key,label] of Object.entries(types)){
-        if(key!=='custom' && draft.options?.[key]!==true)continue;
-        const option=node('option',label);option.value=key;typeControl.append(option);
+        if(draft.options?.[key]!==true)continue;
+        const control=node('button',label,'secondary guest-message-toggle');
+        control.type='button';control.setAttribute('aria-pressed','false');
+        control.onclick=()=>{
+          if(sending || sent)return;
+          if(enabled.has(key))enabled.delete(key);else enabled.add(key);
+          control.setAttribute('aria-pressed',String(enabled.has(key)));
+          updateOptions();
+        };
+        toggles.append(control);
       }
-      typeControl.value='custom';$('guest-message-link').value='';updateType();
+      $('guest-message-actions').hidden=!Object.keys(types).some(key=>draft.options?.[key]===true);
+      $('guest-message-link').value='';updateOptions();
       $('guest-message-compose').hidden=false;$('guest-message-send').hidden=false;$('guest-message-undo').hidden=true;$('guest-message-all').checked=false;
       const container=$('guest-message-groups');container.replaceChildren();
       for(const [key,label] of Object.entries(groups)){
@@ -96,9 +103,10 @@ export function setupGuestMessages({$,document,api,notice,initData,zone=()=>Intl
     const control=$('guest-message-send');control.disabled=true;
     try{
       const selected=[...$('guest-message-groups').querySelectorAll('input:checked')].map(box=>box.value);
-      const type=$('guest-message-type').value;
-      const result=await api(`events/${eventId}/messages/send`,{token,groups:selected,type,
-        ...(type==='custom'?{text:$('guest-message-text').value}:type==='link'?{link:$('guest-message-link').value}:{})});
+      const type=enabled.has('reminder')?'reminder':'custom';
+      const result=await api('events/'+eventId+'/messages/send',{token,groups:selected,type,text:$('guest-message-text').value,
+        buttons:Object.keys(types).filter(key=>key!=='reminder' && enabled.has(key)),
+        ...(enabled.has('link')?{link:$('guest-message-link').value}:{})});
       sent=true;$('guest-message-history-status').textContent=`Sending to ${result.count} guests now. A copy will go to your bot chat.`;
       await showHistory();
     }catch(error){$(sent?'guest-message-history-status':'guest-message-status').textContent=error.message;}
