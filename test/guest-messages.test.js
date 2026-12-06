@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Bot} from '../src/bot.js';
-import {broadcastRecipients,broadcastReceipt,broadcastHistory,broadcastDeliveryResult,undoBroadcast} from '../src/guest-messages.js';
+import {broadcastRecipients,broadcastReceipt,broadcastHistory,broadcastDeliveryResult,broadcastDeliveryAllowed,broadcastOptions,prepareBroadcast,undoBroadcast} from '../src/guest-messages.js';
 
 function fixture(){
   const e={id:'0123456789abcdef',title:'Fictional gathering',owner:1,invitationMode:'legacy',guests:{2:{status:'yes',name:'A'},3:{status:'no',name:'B'},4:{status:'maybe',name:'C'},5:{status:'later',responseRecorded:true,name:'D'},6:{status:'later',name:'E'}},permissions:{guestList:true},media:[]};
@@ -21,7 +21,7 @@ test('empty message prompt keeps send and cancel controls available',async()=>{
   assert.deepEqual(prompt.reply_markup.keyboard[0].map(b=>b.text),['📨 Send message','✖ Cancel']);
   assert.equal(prompt.reply_markup.inline_keyboard,undefined);
   await f.msg(1,'Example message');await f.msg(1,'📨 Send message');
-  assert.equal(f.calls.filter(c=>c.method==='copyMessage').length,1);
+  assert.equal(f.calls.filter(c=>c.method==='copyMessage').length,2);
   assert.equal(f.calls.some(c=>c.reply_markup?.keyboard?.[0]?.some(b=>b.text==='➕ Create')),true);
   assert.equal(f.data.sessions[1],undefined);
   assert.ok(f.calls.some(c=>c.__broadcastNotice && c.reply_markup?.keyboard?.[0]?.some(b=>b.text==='➕ Create')));
@@ -43,10 +43,10 @@ test('recipient selection edits the original message and shows red crosses for u
   await toggle('no');let edited=f.calls.at(-1);
   assert.equal(edited.method,'editMessageText');assert.equal(edited.message_id,123);
   assert.equal(f.calls.filter(c=>c.method==='sendMessage').length,count);
-  let labels=edited.reply_markup.inline_keyboard.flat().map(b=>b.text);
+  let labels=edited.reply_markup.inline_keyboard.flat().filter(b=>b.callback_data.startsWith('bm-group:')).map(b=>b.text);
   assert.ok(labels.includes('✅ Rejected (1)'));assert.ok(labels.includes('❌ Maybe (1)'));assert.ok(labels.includes('❌ All'));
-  await toggle('all');labels=f.calls.at(-1).reply_markup.inline_keyboard.flat().map(b=>b.text);assert.ok(labels.every(label=>label.startsWith('✅')));
-  await toggle('all');labels=f.calls.at(-1).reply_markup.inline_keyboard.flat().map(b=>b.text);assert.ok(labels.every(label=>label.startsWith('❌')));
+  await toggle('all');labels=f.calls.at(-1).reply_markup.inline_keyboard.flat().filter(b=>b.callback_data.startsWith('bm-group:')).map(b=>b.text);assert.ok(labels.every(label=>label.startsWith('✅')));
+  await toggle('all');labels=f.calls.at(-1).reply_markup.inline_keyboard.flat().filter(b=>b.callback_data.startsWith('bm-group:')).map(b=>b.text);assert.ok(labels.every(label=>label.startsWith('❌')));
   assert.equal(f.calls.filter(c=>c.method==='sendMessage').length,count);
 });
 
@@ -59,11 +59,11 @@ test('messaging defaults to accepted and isolates each response group including 
   assert.equal(f.calls.some(c=>c.method==='copyMessage'),false);
   const token=f.data.sessions[1].token;
   await f.cb(1,`bm-send:${f.e.id}:${token}`);
-  assert.deepEqual(f.calls.filter(c=>c.method==='copyMessage').map(c=>c.chat_id),[2]);
+  assert.deepEqual(f.calls.filter(c=>c.method==='copyMessage').map(c=>c.chat_id),[2,1]);
   const n=f.calls.length;await f.cb(1,`bm-send:${f.e.id}:${token}`);
   assert.equal(f.calls.slice(n).some(c=>c.method==='copyMessage'),false);
   await f.cb(1,`bm-undo:${token}`);
-  assert.equal(f.calls.filter(c=>c.method==='deleteMessage').length,2);
+  assert.equal(f.calls.filter(c=>c.method==='deleteMessage').length,4);
   const before=f.calls.length;await f.cb(1,`bm-undo:${token}`);
   assert.equal(f.calls.slice(before).some(c=>c.method==='deleteMessage'),false);
 });
@@ -117,4 +117,45 @@ test('history deletion works after five-minute undo until Telegram deletion limi
   t.mock.timers.tick(48*3600000);await undoBroadcast(f.bot,1,next,true);
   assert.equal(f.data.preferences[1].broadcasts[next].undone,false);
   assert.match(f.calls.at(-1).text,/48 hours/);
+});
+
+test('pre-event reminder menu and delivery enforce the exact start cutoff and reschedule',async(t)=>{
+  const f=fixture();t.mock.timers.enable({apis:['Date'],now:1000000});
+  f.e.startsAt=new Date(Date.now()+10000).toISOString();
+  assert.equal(broadcastOptions(f.e).reminder,true);
+  await f.cb(1,`bm:${f.e.id}`);const {token}=f.data.sessions[1];
+  await f.cb(1,`bm-type:${f.e.id}:reminder:${token}`);
+  await f.cb(1,`bm-send:${f.e.id}:${token}`);
+  const outbound=f.calls.filter(c=>c.__broadcast);
+  assert.deepEqual(outbound.map(c=>c.chat_id),[2,1]);
+  assert.ok(outbound.every(c=>c.reply_markup.inline_keyboard[0][0].callback_data===`v:${f.e.id}`));
+  const [history]=broadcastHistory(f.data,1,f.e.id);
+  assert.equal(history.count,1);assert.equal(history.delivered,1);assert.equal(history.sample,'delivered');
+  assert.equal(broadcastDeliveryAllowed(f.data,1,token,1),true);
+  t.mock.timers.tick(10000);
+  assert.equal(broadcastOptions(f.e).reminder,false);
+  assert.equal(broadcastDeliveryAllowed(f.data,1,token,2),false);
+  assert.throws(()=>prepareBroadcast(f.bot,1,f.e,{type:'reminder',groups:['yes'],items:[]}),/before the event starts/);
+  f.e.startsAt=new Date(Date.now()+10000).toISOString();
+  assert.equal(broadcastDeliveryAllowed(f.data,1,token,1),false);
+});
+
+test('photo buttons never grant access and viewing and adding remain separate',async()=>{
+  const f=fixture();
+  f.e.permissions.viewMedia=true;
+  f.e.mediaRevokedUsers={3:true};
+  const draft={groups:['yes','no'],items:[],type:'view'};
+  const view=prepareBroadcast(f.bot,1,f.e,draft);
+  assert.deepEqual(view.recipients,[2]);
+  assert.match(view.extra[0][0].url,/\?startapp=gallery_/);
+  assert.throws(()=>prepareBroadcast(f.bot,1,f.e,{...draft,type:'add'}),/not enabled/);
+  f.e.permissions.uploadMedia=true;
+  const add=prepareBroadcast(f.bot,1,f.e,{...draft,type:'add'});
+  assert.match(add.extra[0][0].url,/\?start=a_/);
+  assert.doesNotMatch(add.extra[0][0].url,/\?start=u_/);
+  assert.equal(broadcastOptions({...f.e,kind:'photos'}).view,false);
+  for(const link of ['javascript:alert(1)','http://example.test/','https://user:pass@example.test/','https://t.me/fictionalBot?start=u_fictional']){
+    assert.throws(()=>prepareBroadcast(f.bot,1,f.e,{...draft,type:'link',link}),/HTTPS|private access/);
+  }
+  assert.equal(prepareBroadcast(f.bot,1,f.e,{...draft,type:'link',link:'https://example.test/event'}).extra[0][0].url,'https://example.test/event');
 });

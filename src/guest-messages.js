@@ -2,6 +2,65 @@ import { randomBytes } from 'node:crypto';
 import { invitationAvailable } from './invitations.js';
 import { hasRecordedResponse } from './invitation-management.js';
 import { invitationHistory } from './invitation-history.js';
+import { InputError } from './time.js';
+import { mediaCan, permissions } from './permissions.js';
+import { upcoming } from './reminders.js';
+
+const types = { custom:'Custom message', reminder:'Pre-event reminder', link:'Send a link', view:'View photos', add:'Add photos' };
+const photoPermissions = { view:'viewMedia', add:'uploadMedia' };
+
+export function broadcastOptions(event, now=Date.now()) {
+  return { custom:true, reminder:event.kind!=='photos' && upcoming(event,now), link:true,
+    view:event.kind!=='photos' && !event.cancelled && permissions(event).viewMedia,
+    add:event.kind!=='photos' && !event.cancelled && permissions(event).uploadMedia };
+}
+
+function cleanBroadcastLink(raw) {
+  if(typeof raw!=='string' || raw.length>2048 || /[\s\u0000-\u001f\u007f\\]/.test(raw.trim()))throw new InputError('Enter a valid HTTPS link.');
+  let url;
+  try { url=new URL(raw.trim()); } catch { throw new InputError('Enter a valid HTTPS link.'); }
+  if(url.protocol!=='https:' || !url.hostname || url.username || url.password)throw new InputError('Enter a valid HTTPS link.');
+  // Invitation and album capability links are not suitable for a broadcast.
+  if(['t.me','telegram.me','www.t.me','www.telegram.me'].includes(url.hostname.toLowerCase()) &&
+      ['start','startapp'].some(key=>url.searchParams.getAll(key).some(v=>/^([ipu]|c)_/i.test(v))))throw new InputError('Use the photo buttons or a link that does not grant private access.');
+  return url.href;
+}
+
+export function prepareBroadcast(bot,id,event,draft,now=Date.now()) {
+  const raw=draft.type===undefined?'custom':draft.type;
+  if(typeof raw!=='string' || !Object.hasOwn(types,raw))throw new InputError('Choose a message type.');
+  const type=raw;
+  if(!broadcastOptions(event,now)[type])throw new InputError(type==='reminder'?'Reminders can only be sent before the event starts.':'This photo option is not enabled for guests.');
+  const recipients=broadcastRecipients(event,draft.groups).filter(chatId=>!photoPermissions[type] || mediaCan(event,chatId,photoPermissions[type],bot.db.preferences[chatId]));
+  if(!recipients.length)throw new InputError('No reachable guests selected for this message.');
+  const text=type==='custom'?(draft.text||''):type==='reminder'?'Reminder: '+event.title:type==='link'?'The organiser shared a link.':type==='view'?'Event photos are ready to view.':'You can add your photos to this event.';
+  const items=type==='custom'?[...draft.items]:[];
+  if(type==='custom' && !items.length && !text)throw new InputError('Write your message or attach files first. Then press Send message.');
+  if((type==='view'||type==='add') && !/^[A-Za-z0-9_]{5,32}$/.test(bot.username||''))throw new InputError('The photo link is not available right now.');
+  const extra=type==='link'?[[{text:'Open link',url:cleanBroadcastLink(draft.link)}]]:
+    type==='view'?[[{text:'View photos',url:'https://t.me/'+bot.username+'?startapp=gallery_'+event.id}]]:
+    type==='add'?[[{text:'Add photos',url:'https://t.me/'+bot.username+'?start=a_'+event.id}]]:
+    type==='reminder'?[[button('Open event','v:'+event.id)]]:null;
+  return {type,recipients,text,items,extra};
+}
+
+// Apply the same deadline and permissions again when the durable queue actually sends.
+export function broadcastDeliveryAllowed(data,owner,token,chatId,now=Date.now()) {
+  const record=broadcastRecord(data,owner,token);
+  const event=record && data.events[record.event];
+  if(!record || record.undone || record.failures?.[chatId] || !event || event.cancelled || event.owner!==owner)return false;
+  if(record.type==='reminder' && (!upcoming(event,now) || event.startsAt!==record.reminderFor)){
+    (record.failures ||= {})[chatId]='expired';
+    return false;
+  }
+  if(chatId===owner && record.ownerCopy===true)return true;
+  if(!event.guests[chatId] || !invitationAvailable(event,chatId) ||
+      (photoPermissions[record.type] && !mediaCan(event,chatId,photoPermissions[record.type],data.preferences[chatId]))){
+    (record.failures ||= {})[chatId]='unavailable';
+    return false;
+  }
+  return true;
+}
 
 const groups = { yes: 'Accepted', no: 'Rejected', maybe: 'Maybe', later: 'Respond later', unanswered: 'Unanswered' };
 const markup = rows => ({ inline_keyboard: rows });
@@ -12,12 +71,15 @@ export function broadcastHistory(data,owner,eventId) {
   return Object.entries(data.preferences[owner]?.broadcasts || {}).filter(([,r])=>r.event===eventId).map(([token,r])=>{
     const recipients=new Map();
     for(const receipt of r.receipts)recipients.set(String(receipt.chatId),(recipients.get(String(receipt.chatId)) || 0)+1);
+    const own=String(owner), sampleCount=r.ownerCopy ? (recipients.get(own)||0) : 0;
+    const sample=r.ownerCopy ? (sampleCount>=r.expectedMessages?'delivered':r.failures?.[own]?'failed':r.undone?'stopped':'pending') : null;
+    if(r.ownerCopy)recipients.delete(own);
     const delivered=r.expectedMessages ? [...recipients.values()].filter(n=>n>=r.expectedMessages).length : null;
-    const failed=Object.keys(r.failures || {}).filter(id=>!r.expectedMessages || (recipients.get(id) || 0)<r.expectedMessages).length;
+    const failed=Object.keys(r.failures || {}).filter(id=>(!r.ownerCopy||id!==own) && (!r.expectedMessages || (recipients.get(id) || 0)<r.expectedMessages)).length;
     const createdAt=r.createdAt || r.undoUntil-300000;
     const deleted=r.receipts.filter(receipt=>receipt.deleted).length;
     const deleteFailed=r.receipts.filter(receipt=>receipt.deleteFailed).length;
-    return {token,createdAt,preview:r.preview || 'Previous message (content unavailable)',attachments:r.attachments || [],count:r.count,delivered,failed,pending:delivered===null?null:Math.max(0,r.count-delivered-failed),undone:!!r.undone,deleted,deleteFailed,deletePending:r.undone?Math.max(0,r.receipts.length-deleted-deleteFailed):0,canDelete:!r.undone && Date.now()-createdAt<48*3600000};
+    return {token,createdAt,preview:r.preview || 'Previous message (content unavailable)',attachments:r.attachments || [],count:r.count,delivered,failed,sample,pending:delivered===null?null:Math.max(0,r.count-delivered-failed),undone:!!r.undone,deleted,deleteFailed,deletePending:r.undone?Math.max(0,r.receipts.length-deleted-deleteFailed):0,canDelete:!r.undone && Date.now()-createdAt<48*3600000};
   }).sort((a,b)=>b.createdAt-a.createdAt).slice(0,100);
 }
 export async function queueBroadcastDelete(bot,owner,token,receipt) {
@@ -60,10 +122,11 @@ export async function startBroadcast(bot,id,e,quiet=false) {
 export function broadcastMenu(bot,id,e,message) {
   const s=bot.db.sessions[id],counts=Object.fromEntries(Object.keys(groups).map(key=>[key,broadcastRecipients(e,[key]).length]));
   const options=Object.entries(groups).map(([key,label])=>button(`${s.groups.includes(key)?'✅':'❌'} ${label} (${counts[key]})`,`bm-group:${e.id}:${key}:${s.token}`));
-  const text=`${e.title}\nMessage guests · ${broadcastRecipients(e,s.groups).length} recipients\nChoose recipient categories below.`;
+  const text=`${e.title}\nMessage guests · ${broadcastRecipients(e,s.groups).length} recipients\nChoose recipient categories below.\nMessage type: ${types[s.type || 'custom']}.`;
   const reply_markup=markup([
     [button(`${s.groups.length===Object.keys(groups).length?'✅':'❌'} All` ,`bm-group:${e.id}:all:${s.token}`)],
     ...Array.from({length:Math.ceil(options.length/2)},(_,i)=>options.slice(i*2,i*2+2)),
+    ...Object.entries(broadcastOptions(e)).filter(([,enabled])=>enabled).map(([type])=>[button(types[type],`bm-type:${e.id}:${type}:${s.token}`)]),
   ]);
   if(message?.chat?.id===id && Number.isSafeInteger(message.message_id) && message.message_id>0)return bot.api('editMessageText',{chat_id:id,message_id:message.message_id,text,reply_markup,__broadcastNotice:true});
   return bot.send(id,text,reply_markup);
@@ -74,8 +137,21 @@ export function toggleBroadcast(bot,id,e,key,message) {
   else if(Object.hasOwn(groups,key))s.groups=s.groups.includes(key)?s.groups.filter(k=>k!==key):[...s.groups,key];
   return broadcastMenu(bot,id,e,message);
 }
+export async function chooseBroadcastType(bot,id,e,type,message) {
+  if(!Object.hasOwn(types,type) || !broadcastOptions(e)[type])return bot.send(id,'That message type is not available.');
+  const s=bot.db.sessions[id];
+  s.type=type;delete s.link;
+  await broadcastMenu(bot,id,e,message);
+  const prompt=type==='link'?'Paste the HTTPS link, then press Send message.':type==='custom'?'Write your message or attach files, then press Send message.':'Choose guest groups, then press Send message. You will receive a copy.';
+  return bot.send(id,prompt,broadcastKeyboard());
+}
 export function collectBroadcast(bot,id,e,m) {
   const s=bot.db.sessions[id];
+  if(s.type==='link'){
+    try{s.link=cleanBroadcastLink(m.text);return bot.send(id,'Link ready. Press Send message.',broadcastKeyboard());}
+    catch(error){return bot.send(id,error.message,broadcastKeyboard());}
+  }
+  if(s.type && s.type!=='custom')return bot.send(id,'Press Send message to send this template, or choose Custom message to write text.',broadcastKeyboard());
   if(!(m.text || m.photo || m.video || m.document || m.audio || m.voice || m.animation) || !Number.isSafeInteger(m.message_id))return bot.send(id,'Send text, a photo, video or file.');
   if(s.items.includes(m.message_id))return;
   if(s.items.length>=20)return bot.send(id,'Maximum 20 items. Tap Send message below.');
@@ -84,26 +160,41 @@ export function collectBroadcast(bot,id,e,m) {
   if(!m.text)(s.attachments ||= []).push(m.document?.file_name || m.audio?.file_name || (m.photo?'Photo':m.video?'Video':m.voice?'Voice message':'Attachment'));
   // Albums arrive as separate updates; avoid a reply for every attachment.
 }
-export async function sendBroadcast(bot,id,e) {
-  const s=bot.db.sessions[id],recipients=broadcastRecipients(e,s.groups);
-  if(!recipients.length)return bot.send(id,'No reachable guests selected. Choose another group.');
-  if(!s.items.length && !s.text)return bot.send(id,'Write your message or attach files first. Then press Send message.',broadcastKeyboard());
+export async function sendBroadcast(bot,id,e,prepared) {
+  const s=bot.db.sessions[id];
+  let message=prepared;
+  if(!message){
+    try{message=prepareBroadcast(bot,id,e,s);}
+    catch(error){if(!(error instanceof InputError))throw error;return bot.send(id,error.message,broadcastKeyboard());}
+  }
+  const {type,recipients,text,items,extra}=message;
   const pref=bot.db.preferences[id] ||= {},records=pref.broadcasts ||= {};
-  const token=s.token;
-  records[token]={event:e.id,count:recipients.length,createdAt:Date.now(),preview:(s.text || s.previews?.filter(Boolean).join('\n') || 'Message with attachments').slice(0,4000),attachments:s.attachments || [],expectedMessages:1+(s.text?1:0)+s.items.length,undoUntil:Date.now()+300000,receipts:[],undone:false};
-  const items=[...s.items];bot.session(id);
-  for(const chatId of recipients){
-    const header=await bot.api('sendMessage',{chat_id:chatId,text:`📨 Message from the organiser · ${e.title}`,__broadcast:{owner:id,token}});
-    await broadcastReceipt(bot,id,token,chatId,header?.message_id);
-    if(s.text){
-      const result=await bot.api('sendMessage',{chat_id:chatId,text:s.text,__broadcast:{owner:id,token}});
+  const token=s.token, createdAt=Date.now();
+  records[token]={event:e.id,type,...(type==='reminder'?{reminderFor:e.startsAt}:{}),ownerCopy:true,
+    count:recipients.length,createdAt,preview:(text || s.previews?.filter(Boolean).join('\n') || 'Message with attachments').slice(0,4000),
+    attachments:type==='custom'?(s.attachments || []):[],expectedMessages:(type==='custom'?1+(text?1:0)+items.length:1),
+    undoUntil:createdAt+300000,receipts:[],undone:false};
+  bot.session(id);
+  const send=async(chatId,method,params)=>{
+    if(!broadcastDeliveryAllowed(bot.db,id,token,chatId))return;
+    try{
+      const result=await bot.api(method,{chat_id:chatId,...params,__broadcast:{owner:id,token}});
       await broadcastReceipt(bot,id,token,chatId,result?.message_id);
+    }catch(error){
+      if(chatId!==id)throw error;
+      broadcastDeliveryResult(bot.db,id,token,chatId,{ok:false,error_code:error.code});
     }
-    for(const messageId of items){
-      const result=await bot.api('copyMessage',{chat_id:chatId,from_chat_id:id,message_id:messageId,__broadcast:{owner:id,token}});
-      await broadcastReceipt(bot,id,token,chatId,result?.message_id);
+  };
+  for(const chatId of [...recipients,id]){
+    if(type!=='custom'){
+      const body=type==='reminder'?text+'\n'+bot.time(e,chatId):text;
+      await send(chatId,'sendMessage',{text:body,reply_markup:markup(extra)});
+      continue;
     }
+    await send(chatId,'sendMessage',{text:`📨 Message from the organiser — ${e.title}`});
+    if(text)await send(chatId,'sendMessage',{text});
+    for(const messageId of items)await send(chatId,'copyMessage',{from_chat_id:id,message_id:messageId});
   }
   if(s.chatComposer)await bot.home(id,'Message queued. Back to the main menu.',true);
-  return bot.api('sendMessage',{chat_id:id,text:`Sending to ${recipients.length} guests now. Undo is available for 5 minutes.`,reply_markup:markup([[button('↩ Undo message',`bm-undo:${token}`)],[button('Back to event',`v:${e.id}`)]]),__broadcastNotice:true});
+  return bot.api('sendMessage',{chat_id:id,text:`Sending to ${recipients.length} guests now, with a copy for you. Undo is available for 5 minutes.`,reply_markup:markup([[button('↩ Undo message',`bm-undo:${token}`)],[button('Back to event',`v:${e.id}`)]]),__broadcastNotice:true});
 }
